@@ -68,6 +68,7 @@ func main() {
 	dl.SetDownloadsDir(cfg.DownloadsDir)
 	arcodClient := arcod.NewClient(queries, cfg.DownloadsDir)
 	dl.SetArcod(arcodClient)
+	dl.SetCatalogResolver(providerMgr)
 	dl.AddNotifier(navidrome.NewClient(queries))
 	server := api.NewServer(queries, providerMgr, providerCache, dl, actLog, frontendFS, cfg.LibraryPath, Version)
 
@@ -92,6 +93,7 @@ func main() {
 		go maClient.Run(ctx)
 	}
 
+	go providerMgr.RunHealthMonitor(ctx, 15*time.Second)
 	go dl.Run(ctx, 10*time.Second)
 
 	sched := scheduler.NewService(queries, providerMgr, actLog, cfg.LibraryPath, cfg.ScanInterval)
