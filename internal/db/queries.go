@@ -756,18 +756,53 @@ func (q *Queries) EnqueueDownload(trackID int64) error {
 	return err
 }
 
-func (q *Queries) ReenqueueDownload(trackID int64) error {
+// Download queue sources. "user" = the user asked for it (UI, Lidarr client,
+// reject-and-redownload); "scheduler" = queued automatically, only when
+// auto_queue_enabled is on.
+const (
+	QueueSourceUser      = "user"
+	QueueSourceScheduler = "scheduler"
+)
+
+// ReenqueueDownload replaces a finished/failed queue entry for the track with
+// a fresh pending one tagged with source.
+func (q *Queries) ReenqueueDownload(trackID int64, source string) error {
+	if source == "" {
+		source = QueueSourceUser
+	}
 	q.db.Exec(
 		`DELETE FROM download_queue WHERE track_id = ? AND status IN ('failed', 'complete')`,
 		trackID,
 	)
 	_, err := q.db.Exec(
 		`INSERT INTO download_queue (track_id, status, source, created_at)
-		 VALUES (?, 'pending', 'scheduler', ?)
+		 VALUES (?, 'pending', ?, ?)
 		 ON CONFLICT (track_id) WHERE status IN ('pending', 'searching', 'downloading', 'organizing', 'paused') DO NOTHING`,
-		trackID, now(),
+		trackID, source, now(),
 	)
 	return err
+}
+
+// AutoQueueEnabled reports whether the scheduler may add tracks to the queue
+// on its own. Off unless explicitly enabled.
+func (q *Queries) AutoQueueEnabled() bool {
+	v, err := q.GetSetting("auto_queue_enabled")
+	return err == nil && v == "true"
+}
+
+// PurgeAutoQueued removes automatically queued entries that haven't started
+// yet, returning how many were removed. Used when auto-queue is off so the
+// queue only ever holds what the user added.
+func (q *Queries) PurgeAutoQueued() (int, error) {
+	res, err := q.db.Exec(
+		`DELETE FROM download_queue WHERE source = ? AND status IN ('pending', 'failed', 'paused')`,
+		QueueSourceScheduler,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 func (q *Queries) EnqueueDownloadReturningID(trackID int64) (int64, error) {

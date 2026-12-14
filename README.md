@@ -87,11 +87,12 @@ Open `http://localhost:6969`.
 - **Music Assistant integration** -- optionally sync your [Music Assistant](https://www.music-assistant.io/) library after each download, and **mark a track bad right from the MA app** by dropping it into a reject playlist: Crate deletes the bad copy, blacklists the source, and re-downloads a better one
 - **Organize** -- moves completed files into the library using a configurable naming template (default `{artist}/{album} ({year})/{track:2} - {title}`), so Crate can match an existing library convention
 - **Metadata tagging** -- writes ID3v2 (MP3), Vorbis comments (FLAC), and RIFF INFO (WAV) with artist, album, track, year, and cover art (MP3/FLAC). Non-destructive: only Crate's own fields are touched, so tags written by other tools (ReplayGain, MusicBrainz/AcoustID IDs) are preserved
-- **New release detection** -- opt-in per artist, auto-adds albums released after the feature is enabled
+- **New release detection** -- opt-in per artist, auto-adds albums released after the feature is enabled (as wanted; they're downloaded once you queue them, or automatically with auto-queue on)
 - **File integrity** -- daily check that owned tracks still exist on disk; reverts to "wanted" if missing
 - **Activity log** -- tracks all download activity (search, download, complete, fail) in a separate SQLite DB with configurable retention
 - **Relink** -- reassign any artist to a different provider without losing your library data
-- **Scheduled scans** -- re-queues wanted tracks and checks for new releases on a configurable interval
+- **You control the queue** -- only songs you queue are downloaded. Automatic queueing of wanted tracks and quality upgrades is an opt-in setting (`auto_queue_enabled`, off by default)
+- **Scheduled scans** -- checks for new releases on a configurable interval (and, with auto-queue on, re-queues wanted tracks)
 - **Duplicate guard** -- prevents duplicate artists, albums, and download queue entries
 - **Settings UI** -- configure providers, slskd connection, Navidrome, Music Assistant, quality tiers, quality fallback, shadow ban duration, naming template (with live preview), library path, scan interval, and more from the browser
 - **Mobile-first** -- responsive layout with bottom nav on mobile, sidebar on desktop

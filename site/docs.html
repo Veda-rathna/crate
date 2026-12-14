@@ -637,9 +637,14 @@
               <td>How long to temporarily block a user after failed or stale downloads. Expired bans are cleaned up automatically.</td>
             </tr>
             <tr>
+              <td><code>auto_queue_enabled</code></td>
+              <td><code>false</code></td>
+              <td>When off (default), the download queue only holds songs you queue yourself. When on, the scheduler also queues missing tracks from watched artists and quality upgrades.</td>
+            </tr>
+            <tr>
               <td><code>max_auto_queue</code></td>
               <td><code>50</code></td>
-              <td>Maximum tracks the scheduler will auto-queue per cycle. Prevents flooding the download queue.</td>
+              <td>With auto-queue on: maximum tracks the scheduler queues per cycle.</td>
             </tr>
             <tr>
               <td><code>requeue_cooldown_days</code></td>
@@ -853,7 +858,7 @@
       </ul>
 
       <h3>Concurrency</h3>
-      <p>The <code>max_concurrent_slskd</code> setting (default 10) limits how many downloads run simultaneously. The <code>max_auto_queue</code> setting (default 50) caps how many tracks the scheduler adds per cycle, preventing the queue from growing unbounded.</p>
+      <p>The <code>max_concurrent_slskd</code> setting (default 10) limits how many downloads run simultaneously. Only songs you queue (from an album/artist page, manual search, Lidarr, or a reject-and-redownload) enter the download queue. Scheduler auto-queueing of wanted tracks and quality upgrades is opt-in via <code>auto_queue_enabled</code>; when on, <code>max_auto_queue</code> (default 50) caps how many tracks it adds per cycle.</p>
 
       <!-- Scoring System -->
       <h2 id="scoring">Scoring System</h2>
@@ -910,6 +915,8 @@
 
       <!-- Quality Upgrades -->
       <h2 id="quality-upgrades">Quality Upgrades</h2>
+
+      <p><em>Quality upgrades only run when <code>auto_queue_enabled</code> is on, because they add downloads on their own.</em></p>
 
       <p>Crate continuously improves your library quality. The quality system works as follows:</p>
 

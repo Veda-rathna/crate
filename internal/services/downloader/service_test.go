@@ -1265,7 +1265,7 @@ func TestDownloadSourceDisable_SlskdDisabledAndArcodDisabled(t *testing.T) {
 	if _, _, err := dl.StartManualSearch(context.Background(), trackID, ""); err == nil {
 		t.Error("expected StartManualSearch error when all sources disabled")
 	}
-	_ = q.ReenqueueDownload(trackID)
+	_ = q.ReenqueueDownload(trackID, db.QueueSourceScheduler)
 	items, _ = q.ListDownloads("pending")
 	if err := dl.process(context.Background(), items[0]); err != nil {
 		t.Fatal(err)

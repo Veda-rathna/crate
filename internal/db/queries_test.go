@@ -58,7 +58,7 @@ func TestReenqueueDownloadSetsSourceScheduler(t *testing.T) {
 	q := newTestQueries(t)
 	trackID := seedTrack(t, q)
 
-	if err := q.ReenqueueDownload(trackID); err != nil {
+	if err := q.ReenqueueDownload(trackID, db.QueueSourceScheduler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -120,7 +120,7 @@ func TestListRetryableDownloadsIncludesSource(t *testing.T) {
 	q := newTestQueries(t)
 	trackID := seedTrack(t, q)
 
-	q.ReenqueueDownload(trackID)
+	q.ReenqueueDownload(trackID, db.QueueSourceScheduler)
 	q.ScheduleRetry(1, "2000-01-01T00:00:00Z", "test error")
 
 	downloads, err := q.ListRetryableDownloads()
@@ -143,7 +143,7 @@ func TestReenqueueDeletesOldFailedBeforeInsert(t *testing.T) {
 	errMsg := "some error"
 	q.UpdateDownloadStatus(1, models.DownloadStatusFailed, nil, &errMsg)
 
-	if err := q.ReenqueueDownload(trackID); err != nil {
+	if err := q.ReenqueueDownload(trackID, db.QueueSourceScheduler); err != nil {
 		t.Fatal(err)
 	}
 
@@ -167,7 +167,7 @@ func TestReenqueueDoesNotDuplicateActivePending(t *testing.T) {
 	trackID := seedTrack(t, q)
 
 	q.EnqueueDownload(trackID)
-	q.ReenqueueDownload(trackID)
+	q.ReenqueueDownload(trackID, db.QueueSourceScheduler)
 
 	downloads, err := q.ListDownloads("")
 	if err != nil {

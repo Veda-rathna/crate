@@ -445,6 +445,14 @@ func (s *Service) Run(ctx context.Context, interval time.Duration) {
 }
 
 func (s *Service) tick(ctx context.Context) {
+	// Queue integrity: with auto-queue off, anything the scheduler queued
+	// (e.g. before the setting was turned off) is dropped before it starts,
+	// so only user-added downloads ever run.
+	if !s.queries.AutoQueueEnabled() {
+		if n, err := s.queries.PurgeAutoQueued(); err == nil && n > 0 {
+			slog.Info("downloader: removed automatically queued downloads (auto-queue is off)", "count", n)
+		}
+	}
 	if s.IsQueuePaused() {
 		return
 	}

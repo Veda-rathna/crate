@@ -67,7 +67,7 @@ func (s *Service) RejectTrack(track *models.Track) error {
 	if err := s.queries.RejectTrack(track.ID); err != nil {
 		return fmt.Errorf("reset track to wanted: %w", err)
 	}
-	if err := s.queries.ReenqueueDownload(track.ID); err != nil {
+	if err := s.queries.ReenqueueDownload(track.ID, db.QueueSourceUser); err != nil {
 		slog.Error("reject: failed to re-enqueue", "track_id", track.ID, "error", err)
 	}
 	if s.activity != nil {

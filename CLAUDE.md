@@ -74,6 +74,15 @@ For external providers: `CRATE_PROVIDERS=spotify:external:192.168.1.10:50053`
    - Secondary / Fallback: if not found or on error, falls back to slskd (Soulseek) search → pick best file → download → organize → tag (non-destructive) → notify (Navidrome / Music Assistant rescan)
 6. Track status: `wanted` → `downloading` → `owned`
 
+## Download Queue Policy
+
+The queue holds only what the user asked for. Sources (`download_queue.source`): `user` — queue buttons, manual download, Lidarr commands, reject-and-redownload (`db.QueueSourceUser`); `scheduler` — automatic (`db.QueueSourceScheduler`).
+
+- Automatic queueing (`scheduler.queueWantedTracks`, every 15 min + each scan, and `scanForUpgrades`, daily) runs **only** when `auto_queue_enabled` = `true` (default `false`, migration `017_user_only_queue.sql`). With it off, upgrades don't flip owned tracks back to wanted either.
+- Watching an artist/album/track never queues anything; tracks become `wanted` and wait for the user.
+- Enforcement: while auto-queue is off, every downloader tick calls `PurgeAutoQueued` (drops `scheduler` entries that are pending/failed/paused; in-flight ones finish). Migration 017 did the same once on upgrade.
+- `ReenqueueDownload(trackID, source)` takes the source explicitly — pass `QueueSourceUser` for anything user-triggered.
+
 ## Download Retry, Blacklist & Shadow Bans
 
 - **No results**: immediate fail, no retry. Track stays "wanted" for the scheduler's next cycle.
@@ -165,7 +174,7 @@ Artists can be restricted to download music only in specific languages (e.g., Ta
 
 - Priority-ordered quality tiers stored as JSON in settings (`quality_tiers`), default: FLAC only (`012_prefer_highest_flac.sql`)
 - `download_format` and `download_bitrate` recorded on tracks at search time (when the slskd result is picked)
-- Scheduler scans one artist per day (round-robin via `upgrade_last_artist_id` setting), re-queues owned tracks that can be upgraded to a higher-priority tier
+- Scheduler scans one artist per day (round-robin via `upgrade_last_artist_id` setting), re-queues owned tracks that can be upgraded to a higher-priority tier — only when `auto_queue_enabled` is on (see "Download Queue Policy")
 - `QualityTierRank()` and `IsUpgradeable()` in `internal/services/downloader/` handle tier ranking
 
 ## Library Naming Template

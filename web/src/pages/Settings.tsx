@@ -198,7 +198,7 @@ const SCHEDULING_FIELDS: FieldDef[] = [
     label: 'Max Auto-Queue Per Cycle',
     placeholder: '50',
     type: 'number',
-    description: 'Limit how many wanted tracks the scheduler queues per cycle',
+    description: 'When auto-queue is on: how many wanted tracks the scheduler queues per cycle',
   },
   {
     key: 'retry_delay_hours',
@@ -347,6 +347,7 @@ export default function Settings() {
           download_source_priority: JSON.stringify(parsedSources),
           quality_tiers: JSON.stringify(parsedTiers),
           quality_fallback_enabled: settings.quality_fallback_enabled ?? 'true',
+          auto_queue_enabled: settings.auto_queue_enabled ?? 'false',
           negative_keywords: JSON.stringify(parsedKw),
         })
       );
@@ -364,6 +365,7 @@ export default function Settings() {
         download_source_priority: JSON.stringify(sourcePriority),
         quality_tiers: JSON.stringify(tiers),
         quality_fallback_enabled: form.quality_fallback_enabled ?? 'true',
+        auto_queue_enabled: form.auto_queue_enabled ?? 'false',
         negative_keywords: JSON.stringify(negativeKeywords),
       }),
     [form, sourcePriority, tiers, negativeKeywords]
@@ -415,6 +417,7 @@ export default function Settings() {
         download_source_priority: JSON.stringify(sourcePriority),
         quality_tiers: JSON.stringify(tiers),
         quality_fallback_enabled: form.quality_fallback_enabled ?? 'true',
+        auto_queue_enabled: form.auto_queue_enabled ?? 'false',
         negative_keywords: JSON.stringify(negativeKeywords),
       }),
     onSuccess: () => {
@@ -1386,6 +1389,23 @@ export default function Settings() {
       {showSection('maintenance') && (
         <div className="space-y-5">
           <SettingsSection title="Scheduling & Retention">
+            <label className="flex items-start gap-2.5 cursor-pointer mb-4">
+              <input
+                type="checkbox"
+                checked={form.auto_queue_enabled === 'true'}
+                onChange={(e) =>
+                  setForm({ ...form, auto_queue_enabled: e.target.checked ? 'true' : 'false' })
+                }
+                className="w-4 h-4 mt-0.5 rounded bg-zinc-800 border-zinc-600 accent-amber-400"
+              />
+              <span>
+                <span className="block text-xs text-zinc-200">Automatically queue wanted tracks</span>
+                <span className="block text-[11px] text-zinc-500 mt-0.5">
+                  Off: the download queue only holds songs you queue yourself. On: the scheduler also
+                  queues missing tracks from watched artists and quality upgrades on its own.
+                </span>
+              </span>
+            </label>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {SCHEDULING_FIELDS.map((field) => (
                 <SettingInput

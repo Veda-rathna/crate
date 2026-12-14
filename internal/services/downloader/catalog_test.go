@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TheOutdoorProgrammer/crate/internal/db"
 	"github.com/TheOutdoorProgrammer/crate/internal/models"
 	"github.com/TheOutdoorProgrammer/crate/internal/services/arcod"
 	pb "github.com/TheOutdoorProgrammer/crate/proto/provider"
@@ -151,5 +152,33 @@ func TestTransientSlskdErrorDefersWithoutCountingAttempt(t *testing.T) {
 		if wait := time.Until(at); wait > slskdTransientRetry+time.Minute || wait <= 0 {
 			t.Errorf("download %d: retry in %s, want about %s", d.ID, wait, slskdTransientRetry)
 		}
+	}
+}
+
+func TestTickDropsAutoQueuedWhenAutoQueueOff(t *testing.T) {
+	dl, q, trackID := newPriorityTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+	}, nil)
+	_ = q.SetSetting("downloads_paused", "true") // isolate the purge from processing
+	userTrack := &models.Track{AlbumID: 1, Title: "Mine", TrackNumber: 2, DiscNumber: 1, Provider: "test", ProviderID: "mine", Status: models.TrackStatusWanted}
+	if err := q.CreateTrack(userTrack); err != nil {
+		t.Fatal(err)
+	}
+	_ = q.ReenqueueDownload(trackID, db.QueueSourceScheduler)
+	_ = q.EnqueueDownload(userTrack.ID)
+
+	dl.tick(context.Background())
+
+	left, _ := q.ListDownloads("")
+	if len(left) != 1 || left[0].TrackID != userTrack.ID || left[0].Source != db.QueueSourceUser {
+		t.Fatalf("expected only the user's download to remain, got %+v", left)
+	}
+
+	// With auto-queue on, scheduler entries are kept.
+	_ = q.SetSetting("auto_queue_enabled", "true")
+	_ = q.ReenqueueDownload(trackID, db.QueueSourceScheduler)
+	dl.tick(context.Background())
+	if all, _ := q.ListDownloads(""); len(all) != 2 {
+		t.Fatalf("expected scheduler entry kept when auto-queue is on, got %d entries", len(all))
 	}
 }

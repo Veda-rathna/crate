@@ -269,6 +269,10 @@ func (s *Service) healAlbumTracks(ctx context.Context, artist *models.Artist, ex
 }
 
 func (s *Service) queueWantedTracks() {
+	// The queue holds only what the user added unless auto-queue is on.
+	if s.queries == nil || !s.queries.AutoQueueEnabled() {
+		return
+	}
 	if s.queries != nil {
 		if v, err := s.queries.GetSetting("downloads_paused"); err == nil && v == "true" {
 			return
@@ -313,7 +317,7 @@ func (s *Service) queueWantedTracks() {
 				continue
 			}
 		}
-		if s.queries.ReenqueueDownload(t.ID) == nil {
+		if s.queries.ReenqueueDownload(t.ID, db.QueueSourceScheduler) == nil {
 			queued++
 		}
 	}
@@ -352,6 +356,10 @@ func (s *Service) checkFileIntegrity() {
 }
 
 func (s *Service) scanForUpgrades() {
+	// Upgrades re-queue owned tracks on their own, so they follow auto-queue.
+	if s.queries == nil || !s.queries.AutoQueueEnabled() {
+		return
+	}
 	if s.queries != nil {
 		if v, err := s.queries.GetSetting("downloads_paused"); err == nil && v == "true" {
 			return
@@ -397,7 +405,7 @@ func (s *Service) scanForUpgrades() {
 			if err := s.queries.UpdateTrackStatus(t.ID, models.TrackStatusWanted); err != nil {
 				continue
 			}
-			if err := s.queries.ReenqueueDownload(t.ID); err != nil {
+			if err := s.queries.ReenqueueDownload(t.ID, db.QueueSourceScheduler); err != nil {
 				continue
 			}
 			queued++

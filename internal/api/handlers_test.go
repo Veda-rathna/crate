@@ -2329,7 +2329,7 @@ func TestSchedulerSourcedDownloadAutoDeleted(t *testing.T) {
 	albums, _ := env.queries.ListAlbumsByArtist(artists[0].ID)
 	tracks, _ := env.queries.ListTracksByAlbum(albums[0].ID)
 
-	env.queries.ReenqueueDownload(tracks[0].ID)
+	env.queries.ReenqueueDownload(tracks[0].ID, db.QueueSourceScheduler)
 
 	downloads, _ := env.queries.ListDownloads("")
 	if len(downloads) != 1 {
