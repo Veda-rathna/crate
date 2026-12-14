@@ -20,5 +20,5 @@ cmd/crate/dist/
 
 .env
 config/slskd.yml
-slskd/
+/slskd/
 .DS_Store
