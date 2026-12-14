@@ -128,7 +128,9 @@ type Service struct {
 	jobsWg             sync.WaitGroup
 	syncMode           bool
 	arcodCooldownUntil time.Time
-	slskdCooldownUntil time.Time
+	slskdCooldownUntil  time.Time
+	slskdCooldownReason string
+	slskdLastProbe      time.Time
 
 	catalogResolver CatalogResolver
 	catalog         catalogState
@@ -168,31 +170,75 @@ func (s *Service) IsArcodInCooldown() bool {
 	return time.Now().Before(s.arcodCooldownUntil)
 }
 
-// slskdTransientRetry is how long a download waits after slskd reports a
-// temporary condition (not logged in to Soulseek, busy, unreachable).
-const slskdTransientRetry = 5 * time.Minute
+// slskd outage handling. "Outage" = slskd can't search right now (409 not
+// logged in to Soulseek, 5xx, unreachable): one shared pause so every queued
+// track doesn't hit slskd, ended early as soon as slskd reports it is logged
+// in again. "Busy" (429, overlapping request) needs no pause — just a short
+// per-track retry.
+const (
+	slskdOutageRetry = 2 * time.Minute
+	slskdBusyRetry   = 30 * time.Second
+	slskdProbeEvery  = 15 * time.Second
+)
 
-func (s *Service) setSlskdCooldown(until time.Time) {
+func (s *Service) setSlskdCooldown(until time.Time, reason string) {
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
 	if until.After(s.slskdCooldownUntil) {
 		s.slskdCooldownUntil = until
 	}
+	s.slskdCooldownReason = reason
 }
 
-func (s *Service) slskdCooldownRemaining() time.Duration {
+func (s *Service) clearSlskdCooldown() {
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
-	return time.Until(s.slskdCooldownUntil)
+	s.slskdCooldownUntil = time.Time{}
+	s.slskdCooldownReason = ""
 }
 
-// errSlskdUnavailable is returned without contacting slskd while a transient
-// slskd problem is cooling down, so one outage doesn't trigger a search
-// attempt (and an error) for every queued track.
-type errSlskdUnavailable struct{ remaining time.Duration }
+func (s *Service) slskdCooldown() (time.Duration, string) {
+	s.jobsMu.Lock()
+	defer s.jobsMu.Unlock()
+	return time.Until(s.slskdCooldownUntil), s.slskdCooldownReason
+}
+
+// slskdReadyDuringCooldown probes slskd's server state (rate-limited) and
+// ends the pause early once slskd is connected and logged in again.
+func (s *Service) slskdReadyDuringCooldown(ctx context.Context) bool {
+	s.jobsMu.Lock()
+	if time.Since(s.slskdLastProbe) < slskdProbeEvery {
+		s.jobsMu.Unlock()
+		return false
+	}
+	s.slskdLastProbe = time.Now()
+	s.jobsMu.Unlock()
+
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	st, err := s.slskd.GetServerState(pctx)
+	if err != nil || !st.Ready() {
+		return false
+	}
+	slog.Info("downloader: slskd is connected and logged in again, resuming searches", "state", st.State)
+	s.clearSlskdCooldown()
+	return true
+}
+
+// errSlskdUnavailable is returned without contacting slskd while an outage
+// pause is active. It carries slskd's original error so the UI shows the
+// real cause.
+type errSlskdUnavailable struct {
+	remaining time.Duration
+	reason    string
+}
 
 func (e errSlskdUnavailable) Error() string {
-	return fmt.Sprintf("slskd temporarily unavailable, retrying in %s", e.remaining.Round(time.Second))
+	msg := "slskd unavailable"
+	if e.reason != "" {
+		msg += " (" + e.reason + ")"
+	}
+	return fmt.Sprintf("%s; searches paused, retrying in %s", msg, e.remaining.Round(time.Second))
 }
 
 func isSlskdTransient(err error) bool {
@@ -203,13 +249,13 @@ func isSlskdTransient(err error) bool {
 // deferSlskdRetry reschedules a download shortly after a transient slskd
 // error without counting it as a failed attempt.
 func (s *Service) deferSlskdRetry(d models.DownloadQueueItem, err error) error {
-	var u errSlskdUnavailable
-	if !errors.As(err, &u) {
-		s.setSlskdCooldown(time.Now().Add(slskdTransientRetry))
+	wait := slskdOutageRetry
+	if slskd.IsBusy(err) {
+		wait = slskdBusyRetry
 	}
-	retryAt := time.Now().UTC().Add(slskdTransientRetry).Format(time.RFC3339)
+	retryAt := time.Now().UTC().Add(wait).Format(time.RFC3339)
 	slog.Info("downloader: slskd temporarily unavailable, deferring retry without counting attempt",
-		"download_id", d.ID, "retry_in", slskdTransientRetry, "error", err)
+		"download_id", d.ID, "retry_in", wait, "error", err)
 	_ = s.queries.UpdateTrackStatus(d.TrackID, models.TrackStatusWanted)
 	return s.queries.ScheduleDeferredRetry(d.ID, retryAt, err.Error())
 }
@@ -808,8 +854,8 @@ func (s *Service) process(ctx context.Context, d models.DownloadQueueItem) error
 }
 
 func (s *Service) startSlskdSearch(ctx context.Context, d models.DownloadQueueItem, track *models.Track) error {
-	if remaining := s.slskdCooldownRemaining(); remaining > 0 {
-		return errSlskdUnavailable{remaining: remaining}
+	if remaining, reason := s.slskdCooldown(); remaining > 0 && !s.slskdReadyDuringCooldown(ctx) {
+		return errSlskdUnavailable{remaining: remaining, reason: reason}
 	}
 	query := matching.CleanSearchQuery(track.ArtistName, track.Title)
 	slog.Info("downloader: searching", "query", query, "track_id", track.ID)
@@ -818,8 +864,8 @@ func (s *Service) startSlskdSearch(ctx context.Context, d models.DownloadQueueIt
 
 	search, err := s.slskd.StartSearch(ctx, query)
 	if err != nil {
-		if slskd.IsTransient(err) && ctx.Err() == nil {
-			s.setSlskdCooldown(time.Now().Add(slskdTransientRetry))
+		if slskd.IsTransient(err) && !slskd.IsBusy(err) && ctx.Err() == nil {
+			s.setSlskdCooldown(time.Now().Add(slskdOutageRetry), err.Error())
 		}
 		return err
 	}

@@ -69,6 +69,18 @@ func IsTransient(err error) bool {
 		strings.Contains(msg, "eof") || strings.Contains(msg, "no such host")
 }
 
+// SetSearchPacing overrides search spacing and busy-retry backoffs (tests).
+func (c *Client) SetSearchPacing(gap time.Duration, backoffs ...time.Duration) {
+	c.searchMu.Lock()
+	defer c.searchMu.Unlock()
+	c.searchGap = gap
+	c.searchBackoffs = backoffs
+}
+
+// IsBusy reports slskd's "Only one concurrent operation is permitted" (429):
+// slskd itself is fine, it just rejected an overlapping request.
+func IsBusy(err error) bool { return isBusy(err) }
+
 func isBusy(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests
@@ -94,12 +106,12 @@ type SearchRequest struct {
 }
 
 type SearchResponse struct {
-	ID          string           `json:"id"`
-	SearchText  string           `json:"searchText"`
-	State       string           `json:"state"`
-	IsComplete  bool             `json:"isComplete"`
-	FileCount   int              `json:"fileCount"`
-	Responses   []SearchResult   `json:"responses"`
+	ID         string         `json:"id"`
+	SearchText string         `json:"searchText"`
+	State      string         `json:"state"`
+	IsComplete bool           `json:"isComplete"`
+	FileCount  int            `json:"fileCount"`
+	Responses  []SearchResult `json:"responses"`
 }
 
 type SearchResult struct {
@@ -248,6 +260,30 @@ func (c *Client) GetDownload(ctx context.Context, username, id string) (*Transfe
 		}
 	}
 	return nil, fmt.Errorf("transfer %s not found", id)
+}
+
+// ServerState is slskd's connection to the Soulseek server.
+type ServerState struct {
+	State     string `json:"state"`
+	Connected bool   `json:"isConnected"`
+	LoggedIn  bool   `json:"isLoggedIn"`
+}
+
+// Ready reports whether slskd is connected and logged in, i.e. searches work.
+func (s *ServerState) Ready() bool {
+	if s == nil {
+		return false
+	}
+	return (s.Connected && s.LoggedIn) || strings.Contains(s.State, "LoggedIn")
+}
+
+// GetServerState reads slskd's Soulseek connection state.
+func (c *Client) GetServerState(ctx context.Context) (*ServerState, error) {
+	var st ServerState
+	if err := c.do(ctx, "GET", "/api/v0/server", nil, &st); err != nil {
+		return nil, err
+	}
+	return &st, nil
 }
 
 // HTTP helpers

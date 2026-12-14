@@ -2,6 +2,8 @@ package downloader
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"net/http"
 	"testing"
 	"time"
@@ -114,7 +116,9 @@ func dlItem(trackID int64) models.DownloadQueueItem {
 func TestTransientSlskdErrorDefersWithoutCountingAttempt(t *testing.T) {
 	var searches int
 	handler := func(w http.ResponseWriter, r *http.Request) {
-		searches++
+		if r.Method == "POST" {
+			searches++
+		}
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write([]byte(`The server connection must be connected and logged in to perform a search (currently: Disconnecting)`))
 	}
@@ -149,8 +153,8 @@ func TestTransientSlskdErrorDefersWithoutCountingAttempt(t *testing.T) {
 			t.Fatalf("download %d has no retry time", d.ID)
 		}
 		at, _ := time.Parse(time.RFC3339, *d.NextRetryAt)
-		if wait := time.Until(at); wait > slskdTransientRetry+time.Minute || wait <= 0 {
-			t.Errorf("download %d: retry in %s, want about %s", d.ID, wait, slskdTransientRetry)
+		if wait := time.Until(at); wait > slskdOutageRetry+time.Minute || wait <= 0 {
+			t.Errorf("download %d: retry in %s, want about %s", d.ID, wait, slskdOutageRetry)
 		}
 	}
 }
@@ -180,5 +184,69 @@ func TestTickDropsAutoQueuedWhenAutoQueueOff(t *testing.T) {
 	dl.tick(context.Background())
 	if all, _ := q.ListDownloads(""); len(all) != 2 {
 		t.Fatalf("expected scheduler entry kept when auto-queue is on, got %d entries", len(all))
+	}
+}
+
+func TestSlskdOutageEndsEarlyWhenLoggedInAgain(t *testing.T) {
+	var searches int
+	loggedIn := false
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/api/v0/server"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "Connected, LoggedIn", "isConnected": loggedIn, "isLoggedIn": loggedIn})
+		case r.Method == "POST":
+			searches++
+			if !loggedIn {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte("must be connected and logged in"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "s-1"})
+		}
+	}
+	dl, q, trackID := newPriorityTestService(t, handler, nil)
+	_ = q.SetSetting("download_source_priority", `["slskd","arcod"]`)
+	_ = q.SetSetting("arcod_enabled", "false")
+	_ = q.EnqueueDownload(trackID)
+	items, _ := q.ListDownloads("pending")
+	_ = dl.process(context.Background(), items[0])
+
+	failed, _ := q.ListDownloads("failed")
+	if len(failed) != 1 || failed[0].Error == nil || !strings.Contains(*failed[0].Error, "logged in") {
+		t.Fatalf("expected deferred download carrying slskd's real error, got %+v", failed)
+	}
+
+	// slskd comes back: the next attempt probes, clears the pause and searches.
+	loggedIn = true
+	failed[0].Status = models.DownloadStatusPending
+	if err := dl.process(context.Background(), failed[0]); err != nil {
+		t.Fatal(err)
+	}
+	if searches != 2 {
+		t.Fatalf("expected a fresh search once slskd reported logged in, got %d searches", searches)
+	}
+	if s, _ := q.ListDownloads("searching"); len(s) != 1 {
+		t.Fatalf("expected download to be searching, got %d", len(s))
+	}
+}
+
+func TestSlskdBusyRetriesSoonWithoutPause(t *testing.T) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}
+	dl, q, trackID := newPriorityTestService(t, handler, nil)
+	dl.slskd.SetSearchPacing(0, time.Millisecond)
+	_ = q.SetSetting("download_source_priority", `["slskd","arcod"]`)
+	_ = q.SetSetting("arcod_enabled", "false")
+	_ = q.EnqueueDownload(trackID)
+	items, _ := q.ListDownloads("pending")
+	_ = dl.process(context.Background(), items[0])
+	if remaining, _ := dl.slskdCooldown(); remaining > 0 {
+		t.Fatalf("busy slskd must not pause all searches (pause %s)", remaining)
+	}
+	failed, _ := q.ListDownloads("failed")
+	at, _ := time.Parse(time.RFC3339, *failed[0].NextRetryAt)
+	if wait := time.Until(at); wait > slskdBusyRetry+5*time.Second {
+		t.Fatalf("busy retry in %s, want ~%s", wait, slskdBusyRetry)
 	}
 }

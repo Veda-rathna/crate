@@ -1,3 +1,21 @@
+// Offset between the Crate server's clock and this browser's, measured from
+// API responses' Date headers, so countdowns and "x ago" times based on
+// server timestamps stay right even when the two clocks disagree.
+let serverClockOffsetMs = 0;
+
+export function noteServerDate(dateHeader: string | null): void {
+  if (!dateHeader) return;
+  const server = Date.parse(dateHeader);
+  if (Number.isNaN(server)) return;
+  const offset = server - Date.now();
+  // Date headers have 1s resolution; ignore sub-2s noise.
+  serverClockOffsetMs = Math.abs(offset) < 2000 ? 0 : offset;
+}
+
+export function serverNow(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
 export function formatDuration(ms: number): string {
   const mins = Math.floor(ms / 60000);
   const secs = Math.floor((ms % 60000) / 1000);
@@ -33,7 +51,7 @@ export function formatSpeed(bps: number): string {
 export function formatRelativeTime(iso: string): string {
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return iso;
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const diffSec = Math.max(0, Math.floor((serverNow() - ts) / 1000));
   if (diffSec < 10) return 'just now';
   if (diffSec < 60) return `${diffSec}s ago`;
   const mins = Math.floor(diffSec / 60);
@@ -48,7 +66,7 @@ export function formatRelativeTime(iso: string): string {
 export function formatCountdown(iso: string): string {
   const ts = new Date(iso).getTime();
   if (Number.isNaN(ts)) return '';
-  const diffSec = Math.floor((ts - Date.now()) / 1000);
+  const diffSec = Math.floor((ts - serverNow()) / 1000);
   if (diffSec <= 0) return 'due now';
   if (diffSec < 60) return `in ${diffSec}s`;
   const mins = Math.floor(diffSec / 60);
