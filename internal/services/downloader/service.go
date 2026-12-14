@@ -128,6 +128,7 @@ type Service struct {
 	jobsWg             sync.WaitGroup
 	syncMode           bool
 	arcodCooldownUntil time.Time
+	slskdCooldownUntil time.Time
 
 	catalogResolver CatalogResolver
 	catalog         catalogState
@@ -165,6 +166,52 @@ func (s *Service) IsArcodInCooldown() bool {
 	s.jobsMu.Lock()
 	defer s.jobsMu.Unlock()
 	return time.Now().Before(s.arcodCooldownUntil)
+}
+
+// slskdTransientRetry is how long a download waits after slskd reports a
+// temporary condition (not logged in to Soulseek, busy, unreachable).
+const slskdTransientRetry = 5 * time.Minute
+
+func (s *Service) setSlskdCooldown(until time.Time) {
+	s.jobsMu.Lock()
+	defer s.jobsMu.Unlock()
+	if until.After(s.slskdCooldownUntil) {
+		s.slskdCooldownUntil = until
+	}
+}
+
+func (s *Service) slskdCooldownRemaining() time.Duration {
+	s.jobsMu.Lock()
+	defer s.jobsMu.Unlock()
+	return time.Until(s.slskdCooldownUntil)
+}
+
+// errSlskdUnavailable is returned without contacting slskd while a transient
+// slskd problem is cooling down, so one outage doesn't trigger a search
+// attempt (and an error) for every queued track.
+type errSlskdUnavailable struct{ remaining time.Duration }
+
+func (e errSlskdUnavailable) Error() string {
+	return fmt.Sprintf("slskd temporarily unavailable, retrying in %s", e.remaining.Round(time.Second))
+}
+
+func isSlskdTransient(err error) bool {
+	var u errSlskdUnavailable
+	return errors.As(err, &u) || slskd.IsTransient(err)
+}
+
+// deferSlskdRetry reschedules a download shortly after a transient slskd
+// error without counting it as a failed attempt.
+func (s *Service) deferSlskdRetry(d models.DownloadQueueItem, err error) error {
+	var u errSlskdUnavailable
+	if !errors.As(err, &u) {
+		s.setSlskdCooldown(time.Now().Add(slskdTransientRetry))
+	}
+	retryAt := time.Now().UTC().Add(slskdTransientRetry).Format(time.RFC3339)
+	slog.Info("downloader: slskd temporarily unavailable, deferring retry without counting attempt",
+		"download_id", d.ID, "retry_in", slskdTransientRetry, "error", err)
+	_ = s.queries.UpdateTrackStatus(d.TrackID, models.TrackStatusWanted)
+	return s.queries.ScheduleDeferredRetry(d.ID, retryAt, err.Error())
 }
 
 func (s *Service) registerJob(id int64, cancel context.CancelFunc) bool {
@@ -703,7 +750,14 @@ func (s *Service) process(ctx context.Context, d models.DownloadQueueItem) error
 			return arcodErr
 		}
 		if s.isSlskdEnabled() {
-			return s.startSlskdSearch(ctx, d, track)
+			err := s.startSlskdSearch(ctx, d, track)
+			if err != nil && ctx.Err() == nil {
+				if isSlskdTransient(err) {
+					return s.deferSlskdRetry(d, err)
+				}
+				return s.failWithRetry(d, err.Error())
+			}
+			return err
 		}
 		if outcome == arcodNoMatch {
 			errStr := "no match found on arcod"
@@ -737,12 +791,18 @@ func (s *Service) process(ctx context.Context, d models.DownloadQueueItem) error
 				return arcodErr
 			}
 		}
+		if isSlskdTransient(err) {
+			return s.deferSlskdRetry(d, err)
+		}
 		return s.failWithRetry(d, err.Error())
 	}
 	return nil
 }
 
 func (s *Service) startSlskdSearch(ctx context.Context, d models.DownloadQueueItem, track *models.Track) error {
+	if remaining := s.slskdCooldownRemaining(); remaining > 0 {
+		return errSlskdUnavailable{remaining: remaining}
+	}
 	query := matching.CleanSearchQuery(track.ArtistName, track.Title)
 	slog.Info("downloader: searching", "query", query, "track_id", track.ID)
 	s.logActivity("search_started", "track", track.ID,
@@ -750,6 +810,9 @@ func (s *Service) startSlskdSearch(ctx context.Context, d models.DownloadQueueIt
 
 	search, err := s.slskd.StartSearch(ctx, query)
 	if err != nil {
+		if slskd.IsTransient(err) && ctx.Err() == nil {
+			s.setSlskdCooldown(time.Now().Add(slskdTransientRetry))
+		}
 		return err
 	}
 

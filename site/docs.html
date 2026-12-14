@@ -844,6 +844,7 @@
       <p>Not every download succeeds on the first try. Crate handles failures automatically:</p>
       <ul>
         <li><strong>No results</strong> &mdash; track stays <code>wanted</code>. The scheduler will try again on the next cycle.</li>
+        <li><strong>slskd temporarily unavailable</strong> &mdash; if slskd is reconnecting to the Soulseek server, busy with another search, or unreachable, the download waits 5 minutes and tries again <em>without</em> using one of its retry attempts. Searches are sent to slskd one at a time.</li>
         <li><strong>Transfer failure</strong> (rejected, errored, cancelled) &mdash; the specific username + filename pair is permanently blacklisted. Future searches skip that source but can still find the track from other users.</li>
         <li><strong>Stale detection</strong> &mdash; downloads are monitored for progress with state-aware timeouts: 5 minutes for active transfers, 30 minutes for queued transfers (waiting for a slot), and 10 minutes for requested transfers. If no progress is made within the timeout, the download is cancelled.</li>
         <li><strong>Shadow banning</strong> &mdash; when a queued download stalls or a download fails to start (e.g. user offline), the user is temporarily blocked for a configurable duration (default 60 minutes). Unlike permanent file blacklists, shadow bans expire automatically. This prevents wasting time retrying users who are consistently unavailable.</li>

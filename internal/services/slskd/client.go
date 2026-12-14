@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -14,6 +18,60 @@ type Client struct {
 	baseURL    string
 	apiKey     string
 	httpClient *http.Client
+
+	// slskd allows only one search operation at a time (429 "Only one
+	// concurrent operation is permitted") and Soulseek servers disconnect
+	// clients that flood searches. searchMu serializes search starts across
+	// all download jobs and manual searches, and searchGap spaces them out.
+	searchMu       sync.Mutex
+	lastSearchAt   time.Time
+	searchGap      time.Duration
+	searchBackoffs []time.Duration
+}
+
+// APIError is a non-2xx response from slskd.
+type APIError struct {
+	Method string
+	Path   string
+	Status int
+	Body   string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("slskd %s %s: %d %s", e.Method, e.Path, e.Status, e.Body)
+}
+
+// IsTransient reports whether err is a temporary slskd condition rather than
+// a problem with the track: slskd not connected/logged in to the Soulseek
+// server (409), busy with another operation (429), a server error, or slskd
+// being unreachable. Callers should retry soon without burning an attempt.
+func IsTransient(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.Status == http.StatusConflict,
+			apiErr.Status == http.StatusTooManyRequests,
+			apiErr.Status == http.StatusServiceUnavailable,
+			apiErr.Status >= 500:
+			return true
+		}
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection refused") || strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "eof") || strings.Contains(msg, "no such host")
+}
+
+func isBusy(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests
 }
 
 func NewClient(baseURL, apiKey string) *Client {
@@ -23,6 +81,8 @@ func NewClient(baseURL, apiKey string) *Client {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
+		searchGap:      1500 * time.Millisecond,
+		searchBackoffs: []time.Duration{2 * time.Second, 5 * time.Second},
 	}
 }
 
@@ -60,13 +120,44 @@ type SearchFile struct {
 	IsLocked   bool   `json:"isLocked"`
 }
 
+// StartSearch starts a search. Calls are serialized and spaced out, and a
+// "busy" (429) answer is retried briefly before giving up.
 func (c *Client) StartSearch(ctx context.Context, query string) (*SearchResponse, error) {
 	body, _ := json.Marshal(SearchRequest{SearchText: query, FileLimit: 100})
-	var resp SearchResponse
-	if err := c.do(ctx, "POST", "/api/v0/searches", body, &resp); err != nil {
-		return nil, err
+
+	c.searchMu.Lock()
+	defer c.searchMu.Unlock()
+
+	for attempt := 0; ; attempt++ {
+		if wait := c.searchGap - time.Since(c.lastSearchAt); wait > 0 {
+			if err := sleepCtx(ctx, wait); err != nil {
+				return nil, err
+			}
+		}
+		var resp SearchResponse
+		err := c.do(ctx, "POST", "/api/v0/searches", body, &resp)
+		c.lastSearchAt = time.Now()
+		if err == nil {
+			return &resp, nil
+		}
+		if !isBusy(err) || attempt >= len(c.searchBackoffs) {
+			return nil, err
+		}
+		if err := sleepCtx(ctx, c.searchBackoffs[attempt]); err != nil {
+			return nil, err
+		}
 	}
-	return &resp, nil
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func (c *Client) GetSearch(ctx context.Context, id string) (*SearchResponse, error) {
@@ -183,7 +274,7 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 
 	if resp.StatusCode >= 400 {
 		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("slskd %s %s: %d %s", method, path, resp.StatusCode, string(b))
+		return &APIError{Method: method, Path: path, Status: resp.StatusCode, Body: strings.TrimSpace(string(b))}
 	}
 	if out != nil && resp.StatusCode != http.StatusNoContent {
 		return json.NewDecoder(resp.Body).Decode(out)

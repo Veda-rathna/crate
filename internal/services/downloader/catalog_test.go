@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/TheOutdoorProgrammer/crate/internal/models"
 	"github.com/TheOutdoorProgrammer/crate/internal/services/arcod"
@@ -107,4 +108,48 @@ func TestArcodMatchQueryCarriesCatalogIDs(t *testing.T) {
 
 func dlItem(trackID int64) models.DownloadQueueItem {
 	return models.DownloadQueueItem{ID: 1, TrackID: trackID, Status: models.DownloadStatusPending}
+}
+
+func TestTransientSlskdErrorDefersWithoutCountingAttempt(t *testing.T) {
+	var searches int
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		searches++
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`The server connection must be connected and logged in to perform a search (currently: Disconnecting)`))
+	}
+	dl, q, trackID := newPriorityTestService(t, handler, nil)
+	_ = q.SetSetting("download_source_priority", `["slskd","arcod"]`)
+	_ = q.SetSetting("arcod_enabled", "false")
+	extra := &models.Track{AlbumID: 1, Title: "Second", TrackNumber: 2, DiscNumber: 1, Provider: "test", ProviderID: "tr2", Status: models.TrackStatusWanted}
+	if err := q.CreateTrack(extra); err != nil {
+		t.Fatal(err)
+	}
+	_ = q.EnqueueDownload(trackID)
+	_ = q.EnqueueDownload(extra.ID)
+
+	items, _ := q.ListDownloads("pending")
+	for _, it := range items {
+		if err := dl.process(context.Background(), it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if searches != 1 {
+		t.Errorf("expected the cooldown to stop a second slskd call, got %d", searches)
+	}
+	failed, _ := q.ListDownloads("failed")
+	if len(failed) != 2 {
+		t.Fatalf("expected 2 deferred downloads, got %d", len(failed))
+	}
+	for _, d := range failed {
+		if d.Attempts != 0 {
+			t.Errorf("download %d: transient error burned an attempt (attempts=%d)", d.ID, d.Attempts)
+		}
+		if d.NextRetryAt == nil {
+			t.Fatalf("download %d has no retry time", d.ID)
+		}
+		at, _ := time.Parse(time.RFC3339, *d.NextRetryAt)
+		if wait := time.Until(at); wait > slskdTransientRetry+time.Minute || wait <= 0 {
+			t.Errorf("download %d: retry in %s, want about %s", d.ID, wait, slskdTransientRetry)
+		}
+	}
 }
