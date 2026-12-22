@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useRef } from 'react';
+import { memo, useMemo, useState, useEffect, useRef } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { api } from '../api/client';
@@ -595,7 +595,9 @@ function FilterChip({
   );
 }
 
-function ArtistCard({
+const ArtistCard = memo(ArtistCardImpl);
+
+function ArtistCardImpl({
   artist,
   matchCount,
   isTrackMatch,
@@ -656,7 +658,9 @@ function ArtistCard({
   );
 }
 
-function ArtistRow({
+const ArtistRow = memo(ArtistRowImpl);
+
+function ArtistRowImpl({
   artist,
   matchCount,
   isTrackMatch,

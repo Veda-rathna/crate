@@ -1501,9 +1501,25 @@ func (s *Server) handleDownloadProgress(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, progress)
 }
 
+// defaultCompleteLimit caps completed history in GET /api/downloads. The list
+// is polled every few seconds; sending thousands of finished rows each time
+// was the single heaviest request in the app. complete_limit=0 lifts the cap.
+const defaultCompleteLimit = 100
+
 func (s *Server) handleListDownloads(w http.ResponseWriter, r *http.Request) {
-	status := r.URL.Query().Get("status")
-	downloads, err := s.queries.ListDownloadsWithTrack(status)
+	qp := r.URL.Query()
+	filter := db.DownloadFilter{Status: qp.Get("status"), CompleteLimit: defaultCompleteLimit}
+	if v := qp.Get("album_id"); v != "" {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil {
+			filter.AlbumID = id
+		}
+	}
+	if v := qp.Get("complete_limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			filter.CompleteLimit = n
+		}
+	}
+	downloads, err := s.queries.ListDownloadsFiltered(filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list downloads")
 		return

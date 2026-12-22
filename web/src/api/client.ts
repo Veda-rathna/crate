@@ -115,8 +115,13 @@ export const api = {
   unignoreTrack: (id: number) =>
     request<void>(`/tracks/${id}/ignore`, { method: 'DELETE' }),
 
-  listDownloads: (status?: string) =>
-    request<DownloadQueueItem[]>(`/downloads${status ? `?status=${status}` : ''}`),
+  listDownloads: (status?: string, opts?: { albumId?: number }) => {
+    const qs = new URLSearchParams();
+    if (status) qs.set('status', status);
+    if (opts?.albumId) qs.set('album_id', String(opts.albumId));
+    const q = qs.toString();
+    return request<DownloadQueueItem[]>(`/downloads${q ? `?${q}` : ''}`);
+  },
   getDownloadProgress: () =>
     request<DownloadProgress[]>('/downloads/progress'),
   queueDownloads: () =>

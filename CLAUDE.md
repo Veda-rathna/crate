@@ -116,6 +116,10 @@ Rate-limit errors from 1–2 propagate (downloader defers); other errors fall th
 - **DB pool**: file DBs use 4 connections (WAL readers don't queue behind downloader writes), `busy_timeout(10000)`, `synchronous(normal)`, `_txlock=immediate`. `:memory:` stays on 1 connection (each connection would be a separate DB).
 - **Pre-migration backup**: `db.Open` writes `crate.db.bak-v<N>-<timestamp>` via `VACUUM INTO` whenever migrations are pending on an existing DB.
 - `/api/status` uses `GetStatusSummary` (COUNT aggregates); the artist page uses `ListTracksByArtist` (one query, not one per album).
+- `GET /api/downloads` returns every non-complete entry plus only the newest 100 completed (`defaultCompleteLimit`; `complete_limit=0` lifts it, `album_id=` scopes to one album). Completed history grows forever and the list is polled — it used to ship MBs per poll. `ListDownloadsWithTrack` (Lidarr shim) stays unlimited. The UI shows the real total from `/api/status`.
+- Indexes from `018_perf_indexes.sql`: `tracks(album_id, status)` (Library/artist counts are index-only) and `download_queue(status, created_at)`. Track counts use `GROUP BY status` (index-only), not `SUM(CASE…)` (table scan).
+- `GetProgress` skips the slskd transfer-list call when no slskd transfer is in flight.
+- Frontend: `SystemContext` value is memoized (consumers used to re-render on every poll); fast polling only while something is *moving* (searching/downloading/organizing/tasks), not merely queued; Library rows are `memo`ized. `CRATE_PERF=1 go test ./internal/api -run TestPerfEndpoints -v` prints endpoint latencies over a 400-artist / 57k-track seed.
 - Frontend: routes are lazy-loaded (`App.tsx`, Suspense in `Layout.tsx`), vendor chunk split in `vite.config.ts`, `<img loading="lazy">`, adaptive polling. `/assets/*` are served `immutable`; responses are gzip-compressed (chi `Compress`).
 
 ## Manual Search (async)

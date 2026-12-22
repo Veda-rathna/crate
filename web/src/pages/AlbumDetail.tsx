@@ -43,8 +43,10 @@ export default function AlbumDetail() {
   });
 
   const { data: downloads } = useQuery({
-    queryKey: ['downloads'],
-    queryFn: () => api.listDownloads(),
+    // Only this album's queue entries — not the whole download history.
+    queryKey: ['downloads', 'album', id],
+    queryFn: () => api.listDownloads(undefined, { albumId: Number(id) }),
+    enabled: !!id,
     refetchInterval: (query) =>
       query.state.data?.some(
         (d) =>

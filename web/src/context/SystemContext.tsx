@@ -80,10 +80,13 @@ export function SystemProvider({ children }: { children: ReactNode }) {
     pendingDownloadsCount > 0 ||
     activeTasks.length > 0 ||
     isImporting;
+  // Queued-but-waiting items (e.g. 49 tracks backing off for slskd) don't
+  // change second to second; only poll fast while something is in motion.
+  const hasMovingWork = activeDownloadsCount > 0 || activeTasks.length > 0 || isImporting;
 
   useEffect(() => {
-    setFastPoll(hasRunningWork);
-  }, [hasRunningWork]);
+    setFastPoll(hasMovingWork);
+  }, [hasMovingWork]);
 
   // Automatically refresh Library/Artist queries when background syncs,
   // reconciliations, or imports transition from running -> finished.
@@ -109,7 +112,7 @@ export function SystemProvider({ children }: { children: ReactNode }) {
   const { data: activityResp } = useQuery({
     queryKey: ['activity-preview'],
     queryFn: () => api.listActivity(12, 0),
-    refetchInterval: processDrawerOpen || hasRunningWork ? 4000 : 30_000,
+    refetchInterval: processDrawerOpen || hasMovingWork ? 4000 : 30_000,
   });
 
   const recentActivity = useMemo(() => activityResp?.items ?? [], [activityResp?.items]);
@@ -173,26 +176,46 @@ export function SystemProvider({ children }: { children: ReactNode }) {
   const openProcessDrawer = useCallback(() => setProcessDrawerOpen(true), []);
   const closeProcessDrawer = useCallback(() => setProcessDrawerOpen(false), []);
 
+  // Memoized so consumers (Library, ArtistDetail, Downloads, Settings…) only
+  // re-render when a value actually changes — not on every poll tick.
+  const value = useMemo(
+    () => ({
+      status,
+      providers,
+      recentActivity,
+      activeTasks,
+      importStatus,
+      hasRunningWork,
+      activeDownloadsCount,
+      pendingDownloadsCount,
+      failedDownloadsCount,
+      attentionCount,
+      headline,
+      processDrawerOpen,
+      setProcessDrawerOpen,
+      openProcessDrawer,
+      closeProcessDrawer,
+    }),
+    [
+      status,
+      providers,
+      recentActivity,
+      activeTasks,
+      importStatus,
+      hasRunningWork,
+      activeDownloadsCount,
+      pendingDownloadsCount,
+      failedDownloadsCount,
+      attentionCount,
+      headline,
+      processDrawerOpen,
+      openProcessDrawer,
+      closeProcessDrawer,
+    ]
+  );
+
   return (
-    <SystemContext.Provider
-      value={{
-        status,
-        providers,
-        recentActivity,
-        activeTasks,
-        importStatus,
-        hasRunningWork,
-        activeDownloadsCount,
-        pendingDownloadsCount,
-        failedDownloadsCount,
-        attentionCount,
-        headline,
-        processDrawerOpen,
-        setProcessDrawerOpen,
-        openProcessDrawer,
-        closeProcessDrawer,
-      }}
-    >
+    <SystemContext.Provider value={value}>
       {children}
     </SystemContext.Provider>
   );

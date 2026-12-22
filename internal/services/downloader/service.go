@@ -423,6 +423,19 @@ func (s *Service) GetProgress(ctx context.Context) ([]ProgressItem, error) {
 	if !s.isSlskdEnabled() {
 		return items, nil
 	}
+	// Only slskd transfers can be reported below; with none in flight, skip
+	// the call (slskd's transfer list includes every finished transfer and
+	// the UI polls this every couple of seconds).
+	hasSlskd := false
+	for key := range activeTransfers {
+		if !strings.HasPrefix(key, "arcod|") {
+			hasSlskd = true
+			break
+		}
+	}
+	if !hasSlskd {
+		return items, nil
+	}
 
 	dirs, err := s.slskd.GetAllDownloads(ctx)
 	if err != nil {

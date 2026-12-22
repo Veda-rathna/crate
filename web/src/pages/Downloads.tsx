@@ -47,7 +47,14 @@ export default function Downloads() {
   const { data: downloads, isLoading } = useQuery({
     queryKey: ['downloads'],
     queryFn: () => api.listDownloads(),
-    refetchInterval: 4000,
+    // Fast while something is moving; queued items waiting on a retry
+    // timer don't change second to second.
+    refetchInterval: (query) =>
+      query.state.data?.some(
+        (d) => d.status === 'downloading' || d.status === 'searching' || d.status === 'organizing'
+      )
+        ? 3000
+        : 8000,
   });
 
   const hasActiveDownloads =
@@ -465,7 +472,7 @@ export default function Downloads() {
               />
               <PipelineCard
                 label="Complete"
-                count={complete.length}
+                count={Math.max(status?.complete_downloads ?? 0, complete.length)}
                 active={stageFilter === 'complete'}
                 onClick={() => setStageFilter(stageFilter === 'complete' ? 'all' : 'complete')}
                 tone="emerald"
@@ -620,7 +627,11 @@ export default function Downloads() {
 
           {complete.length > 0 && showSection('complete') && (
             <Section
-              title={`Recently Completed (${complete.length})`}
+              title={
+                (status?.complete_downloads ?? 0) > complete.length
+                  ? `Recently Completed (latest ${complete.length} of ${status?.complete_downloads})`
+                  : `Recently Completed (${complete.length})`
+              }
               onClear={() => clearByStatus.mutate('complete')}
               clearLabel="Clear All"
             >

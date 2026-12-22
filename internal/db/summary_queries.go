@@ -70,12 +70,29 @@ func (q *Queries) GetStatusSummary() (*StatusSummary, error) {
 		return nil, err
 	}
 
-	if err := q.db.QueryRow(
-		`SELECT COUNT(*),
-		        COALESCE(SUM(CASE WHEN status = 'owned' THEN 1 ELSE 0 END), 0),
-		        COALESCE(SUM(CASE WHEN status = 'wanted' THEN 1 ELSE 0 END), 0)
-		 FROM tracks`,
-	).Scan(&s.TotalTracks, &s.OwnedTracks, &s.WantedTracks); err != nil {
+	// GROUP BY status is answered from idx_tracks_status alone (no table
+	// scan); the CASE/SUM form read every track row on each status poll.
+	rows, err = q.db.Query(`SELECT status, COUNT(*) FROM tracks GROUP BY status`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		s.TotalTracks += n
+		switch st {
+		case "owned":
+			s.OwnedTracks = n
+		case "wanted":
+			s.WantedTracks = n
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 

@@ -3,6 +3,9 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/TheOutdoorProgrammer/crate/internal/models"
@@ -75,12 +78,17 @@ func (q *Queries) GetArtist(id int64) (*models.Artist, error) {
 func (q *Queries) ListArtists() ([]models.Artist, error) {
 	rows, err := q.db.Query(
 		`SELECT a.id, a.name, a.provider, a.provider_id, a.image_url, a.status, a.watch_new_releases, a.watch_new_releases_since, a.languages, a.sync_paused, a.created_at, a.updated_at,
-		        COUNT(t.id) as total_tracks,
-		        COALESCE(SUM(CASE WHEN t.status = 'owned' THEN 1 ELSE 0 END), 0) as owned_tracks
+		        COALESCE(c.total, 0) as total_tracks,
+		        COALESCE(c.owned, 0) as owned_tracks
 		 FROM artists a
-		 LEFT JOIN albums al ON al.artist_id = a.id
-		 LEFT JOIN tracks t ON t.album_id = al.id
-		 GROUP BY a.id
+		 LEFT JOIN (
+		     SELECT al.artist_id,
+		            COUNT(*) AS total,
+		            SUM(t.status = 'owned') AS owned
+		     FROM albums al
+		     JOIN tracks t ON t.album_id = al.id
+		     GROUP BY al.artist_id
+		 ) c ON c.artist_id = a.id
 		 ORDER BY a.name`,
 	)
 	if err != nil {
@@ -884,19 +892,74 @@ func (q *Queries) ListDownloads(status string) ([]models.DownloadQueueItem, erro
 }
 
 func (q *Queries) ListDownloadsWithTrack(status string) ([]models.DownloadQueueItem, error) {
-	query := `SELECT d.id, d.track_id, d.slskd_search_id, d.status, d.attempts, d.last_attempt, d.error, d.next_retry_at, d.source, d.last_progress_bytes, d.created_at,
-		        t.title, ar.name, al.title
+	return q.ListDownloadsFiltered(DownloadFilter{Status: status})
+}
+
+// DownloadFilter narrows ListDownloadsFiltered. Zero values mean "no filter".
+type DownloadFilter struct {
+	Status  string
+	AlbumID int64
+	// CompleteLimit caps how many completed entries are returned (newest
+	// first). Completed history grows without bound and the UI polls this
+	// list every few seconds, so callers that only show recent history set
+	// it. 0 = unlimited.
+	CompleteLimit int
+}
+
+const downloadWithTrackCols = `SELECT d.id, d.track_id, d.slskd_search_id, d.status, d.attempts, d.last_attempt, d.error, d.next_retry_at, d.source, d.last_progress_bytes, d.created_at,
+		        t.title, ar.name, al.title, al.id
 		 FROM download_queue d
 		 JOIN tracks t ON t.id = d.track_id
 		 JOIN albums al ON al.id = t.album_id
 		 JOIN artists ar ON ar.id = al.artist_id`
-	var args []any
-	if status != "" {
-		query += " WHERE d.status = ?"
-		args = append(args, status)
-	}
-	query += " ORDER BY d.created_at DESC"
 
+func (q *Queries) ListDownloadsFiltered(f DownloadFilter) ([]models.DownloadQueueItem, error) {
+	var where []string
+	var args []any
+	if f.Status != "" {
+		where = append(where, "d.status = ?")
+		args = append(args, f.Status)
+	}
+	if f.AlbumID > 0 {
+		where = append(where, "t.album_id = ?")
+		args = append(args, f.AlbumID)
+	}
+
+	if f.CompleteLimit <= 0 || (f.Status != "" && f.Status != string(models.DownloadStatusComplete)) {
+		return q.scanDownloadsWithTrack(buildDownloadQuery(where, ""), args...)
+	}
+
+	// Everything that isn't complete, plus only the newest completed rows.
+	var items []models.DownloadQueueItem
+	if f.Status == "" {
+		rest, err := q.scanDownloadsWithTrack(buildDownloadQuery(append(where, "d.status != 'complete'"), ""), args...)
+		if err != nil {
+			return nil, err
+		}
+		items = rest
+	}
+	doneWhere := append([]string{}, where...)
+	if f.Status == "" {
+		doneWhere = append(doneWhere, "d.status = 'complete'")
+	}
+	done, err := q.scanDownloadsWithTrack(buildDownloadQuery(doneWhere, fmt.Sprintf(" LIMIT %d", f.CompleteLimit)), args...)
+	if err != nil {
+		return nil, err
+	}
+	items = append(items, done...)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].CreatedAt > items[j].CreatedAt })
+	return items, nil
+}
+
+func buildDownloadQuery(where []string, suffix string) string {
+	query := downloadWithTrackCols
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	return query + " ORDER BY d.created_at DESC, d.id DESC" + suffix
+}
+
+func (q *Queries) scanDownloadsWithTrack(query string, args ...any) ([]models.DownloadQueueItem, error) {
 	rows, err := q.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -907,12 +970,13 @@ func (q *Queries) ListDownloadsWithTrack(status string) ([]models.DownloadQueueI
 	for rows.Next() {
 		var d models.DownloadQueueItem
 		var trackTitle, artistName, albumTitle string
+		var albumID int64
 		if err := rows.Scan(&d.ID, &d.TrackID, &d.SlskdSearchID, &d.Status, &d.Attempts,
 			&d.LastAttempt, &d.Error, &d.NextRetryAt, &d.Source, &d.LastProgressBytes, &d.CreatedAt,
-			&trackTitle, &artistName, &albumTitle); err != nil {
+			&trackTitle, &artistName, &albumTitle, &albumID); err != nil {
 			return nil, err
 		}
-		d.Track = &models.Track{ID: d.TrackID, Title: trackTitle, ArtistName: artistName, AlbumTitle: albumTitle}
+		d.Track = &models.Track{ID: d.TrackID, AlbumID: albumID, Title: trackTitle, ArtistName: artistName, AlbumTitle: albumTitle}
 		items = append(items, d)
 	}
 	return items, rows.Err()
